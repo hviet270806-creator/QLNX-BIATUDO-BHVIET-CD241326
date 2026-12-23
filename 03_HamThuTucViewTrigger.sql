@@ -3,7 +3,7 @@ USE QLNS_BiaTuDo;
 GO
 
 -- VIEW 1: nhân viên đầy đủ (bộ phận lấy qua chức vụ)
-CREATE VIEW v_NhanVienDayDu AS
+CREATE OR ALTER VIEW v_NhanVienDayDu AS
 SELECT nv.MaNV, nv.HoTen, nv.LienHe, nv.NgayVaoLam, nv.TrangThai,
        cv.TenChucVu, bp.TenBoPhan
 FROM NHANVIEN nv
@@ -12,7 +12,7 @@ JOIN BOPHAN bp ON bp.MaBP = cv.MaBP;
 GO
 
 -- VIEW 2: lịch làm việc kèm tình trạng chấm công
-CREATE VIEW v_LichLamViec AS
+CREATE OR ALTER VIEW v_LichLamViec AS
 SELECT ll.MaLich, ll.NgayLam, nv.HoTen, ca.TenCa, ca.GioBatDau, ca.GioKetThuc,
        ISNULL(cc.TinhTrangCong, N'Chưa chấm công') AS TinhTrangCong
 FROM LICHLAMVIEC ll
@@ -22,7 +22,7 @@ LEFT JOIN CHAMCONG cc ON cc.MaLich = ll.MaLich;
 GO
 
 -- HÀM: tính tổng lương, mỗi công 200.000đ
-CREATE FUNCTION fn_TinhTongLuong (@SoCong DECIMAL(5,1), @PhuCap DECIMAL(12,0),
+CREATE OR ALTER FUNCTION fn_TinhTongLuong (@SoCong DECIMAL(5,1), @PhuCap DECIMAL(12,0),
                                   @Thuong DECIMAL(12,0), @KhauTru DECIMAL(12,0))
 RETURNS DECIMAL(14,0)
 AS
@@ -32,7 +32,7 @@ END
 GO
 
 -- THỦ TỤC 1: duyệt hoặc từ chối đơn nghỉ phép
-CREATE PROCEDURE sp_DuyetDon @MaDon INT, @DongY BIT
+CREATE OR ALTER PROCEDURE sp_DuyetDon @MaDon INT, @DongY BIT
 AS
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM DONNGHIPHEP WHERE MaDon = @MaDon)
@@ -47,7 +47,7 @@ GO
 
 -- THỦ TỤC 2: lập bảng lương một nhân viên theo kỳ (yyyy-MM)
 -- Đủ công = 1 công; Đi muộn, Về sớm = 0.5 công; Vắng = 0
-CREATE PROCEDURE sp_LapBangLuong @MaNV INT, @KyLuong CHAR(7),
+CREATE OR ALTER PROCEDURE sp_LapBangLuong @MaNV INT, @KyLuong CHAR(7),
                                  @PhuCap DECIMAL(12,0) = 0,
                                  @Thuong DECIMAL(12,0) = 0,
                                  @KhauTru DECIMAL(12,0) = 0
@@ -77,7 +77,7 @@ END
 GO
 
 -- TRIGGER 1: giờ ra phải sau giờ vào
-CREATE TRIGGER trg_ChamCong_KiemTraGio ON CHAMCONG
+CREATE OR ALTER TRIGGER trg_ChamCong_KiemTraGio ON CHAMCONG
 AFTER INSERT, UPDATE
 AS
 BEGIN
@@ -91,7 +91,7 @@ END
 GO
 
 -- TRIGGER 2: chỉ xếp lịch cho nhân viên đang làm
-CREATE TRIGGER trg_Lich_NhanVienDangLam ON LICHLAMVIEC
+CREATE OR ALTER TRIGGER trg_Lich_NhanVienDangLam ON LICHLAMVIEC
 AFTER INSERT, UPDATE
 AS
 BEGIN
@@ -105,7 +105,7 @@ END
 GO
 
 -- TRIGGER 3: xóa nhân viên thì chỉ đổi trạng thái sang Nghỉ việc (giữ dữ liệu lịch sử)
-CREATE TRIGGER trg_NhanVien_KhongXoa ON NHANVIEN
+CREATE OR ALTER TRIGGER trg_NhanVien_KhongXoa ON NHANVIEN
 INSTEAD OF DELETE
 AS
 BEGIN
@@ -118,7 +118,8 @@ GO
 SELECT * FROM v_NhanVienDayDu;
 SELECT * FROM v_LichLamViec;
 SELECT dbo.fn_TinhTongLuong(26, 500000, 300000, 0) AS TongLuongThu;
-EXEC sp_DuyetDon @MaDon = 1, @DongY = 1;
+IF EXISTS (SELECT 1 FROM DONNGHIPHEP WHERE MaDon = 1 AND TrangThaiDuyet = N'Chờ duyệt')
+    EXEC sp_DuyetDon @MaDon = 1, @DongY = 1;
 EXEC sp_LapBangLuong @MaNV = 3, @KyLuong = '2026-12', @PhuCap = 500000;
 SELECT * FROM BANGLUONG;
 GO

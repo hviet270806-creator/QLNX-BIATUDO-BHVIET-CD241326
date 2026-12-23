@@ -1,174 +1,124 @@
-/* =====================================================
-   File 03: View, hàm, thủ tục lưu trữ, trigger
-   Sinh viên: Bùi Hoàng Việt - CD241326
-   Chạy sau file 01 và 02
-   ===================================================== */
-USE QLNhanSu_BiaTuDo;
+﻿/* File 03: View, hàm, thủ tục, trigger - chạy sau file 02 */
+USE QLNS_BiaTuDo;
 GO
 
--- Xóa đối tượng cũ (nếu có) để chạy lại được nhiều lần
-DROP VIEW IF EXISTS dbo.v_LichLamViec;
-DROP VIEW IF EXISTS dbo.v_NhanVienDayDu;
-DROP PROCEDURE IF EXISTS dbo.sp_DuyetDon;
-DROP PROCEDURE IF EXISTS dbo.sp_XacNhanChamCong;
-DROP PROCEDURE IF EXISTS dbo.sp_TinhLuong;
-DROP TRIGGER IF EXISTS dbo.trg_ChamCong_LyDoSua;
-DROP TRIGGER IF EXISTS dbo.trg_NhanVien_KhongXoa;
-DROP FUNCTION IF EXISTS dbo.fn_TongCong;
-GO
-
-/* ---------- VIEW ---------- */
--- View 1: lịch làm việc kèm tên nhân viên, tên ca, tình trạng công
-CREATE VIEW dbo.v_LichLamViec AS
-SELECT l.MaLich, l.NgayLam, nv.MaNV, nv.HoTen,
-       c.TenCa, c.GioBatDau, c.GioKetThuc,
-       cc.TinhTrangCong
-FROM LICHLAMVIEC l
-JOIN NHANVIEN nv ON nv.MaNV = l.MaNV
-JOIN CALAM c     ON c.MaCa  = l.MaCa
-LEFT JOIN CHAMCONG cc ON cc.MaLich = l.MaLich;
-GO
-
--- View 2: hồ sơ nhân viên kèm chức vụ và bộ phận
-CREATE VIEW dbo.v_NhanVienDayDu AS
+-- VIEW 1: nhân viên đầy đủ (bộ phận lấy qua chức vụ)
+CREATE VIEW v_NhanVienDayDu AS
 SELECT nv.MaNV, nv.HoTen, nv.LienHe, nv.NgayVaoLam, nv.TrangThai,
        cv.TenChucVu, bp.TenBoPhan
 FROM NHANVIEN nv
 JOIN CHUCVU cv ON cv.MaCV = nv.MaCV
-JOIN BOPHAN bp ON bp.MaBP = nv.MaBP;
+JOIN BOPHAN bp ON bp.MaBP = cv.MaBP;
 GO
 
-/* ---------- HÀM ---------- */
--- Tổng số công của 1 nhân viên trong 1 kỳ (dạng yyyy-MM)
--- Quy ước: mỗi ca đã được xác nhận (hoặc điều chỉnh) tính 1 công
-CREATE FUNCTION dbo.fn_TongCong (@MaNV INT, @KyLuong CHAR(7))
-RETURNS DECIMAL(6,2)
-AS
-BEGIN
-    DECLARE @kq DECIMAL(6,2);
-    SELECT @kq = COUNT(*)
-    FROM LICHLAMVIEC l
-    JOIN CHAMCONG cc ON cc.MaLich = l.MaLich
-    WHERE l.MaNV = @MaNV
-      AND CONVERT(CHAR(7), l.NgayLam, 126) = @KyLuong
-      AND cc.TinhTrangCong IN (N'Đã xác nhận', N'Đã điều chỉnh');
-    RETURN ISNULL(@kq, 0);
-END;
+-- VIEW 2: lịch làm việc kèm tình trạng chấm công
+CREATE VIEW v_LichLamViec AS
+SELECT ll.MaLich, ll.NgayLam, nv.HoTen, ca.TenCa, ca.GioBatDau, ca.GioKetThuc,
+       ISNULL(cc.TinhTrangCong, N'Chưa chấm công') AS TinhTrangCong
+FROM LICHLAMVIEC ll
+JOIN NHANVIEN nv ON nv.MaNV = ll.MaNV
+JOIN CALAM ca    ON ca.MaCa = ll.MaCa
+LEFT JOIN CHAMCONG cc ON cc.MaLich = ll.MaLich;
 GO
 
-/* ---------- THỦ TỤC LƯU TRỮ ---------- */
--- Thủ tục 1: quản lý duyệt hoặc từ chối đơn nghỉ phép
-CREATE PROCEDURE dbo.sp_DuyetDon
-    @MaDon INT,
-    @KetQua NVARCHAR(20)          -- N'Đã duyệt' hoặc N'Từ chối'
+-- HÀM: tính tổng lương, mỗi công 200.000đ
+CREATE FUNCTION fn_TinhTongLuong (@SoCong DECIMAL(5,1), @PhuCap DECIMAL(12,0),
+                                  @Thuong DECIMAL(12,0), @KhauTru DECIMAL(12,0))
+RETURNS DECIMAL(14,0)
 AS
 BEGIN
-    SET NOCOUNT ON;
-    IF @KetQua NOT IN (N'Đã duyệt', N'Từ chối')
-        THROW 50010, N'Kết quả chỉ được là "Đã duyệt" hoặc "Từ chối".', 1;
+    RETURN @SoCong * 200000 + @PhuCap + @Thuong - @KhauTru;
+END
+GO
+
+-- THỦ TỤC 1: duyệt hoặc từ chối đơn nghỉ phép
+CREATE PROCEDURE sp_DuyetDon @MaDon INT, @DongY BIT
+AS
+BEGIN
     IF NOT EXISTS (SELECT 1 FROM DONNGHIPHEP WHERE MaDon = @MaDon)
-        THROW 50011, N'Không tìm thấy đơn nghỉ phép này.', 1;
-    IF NOT EXISTS (SELECT 1 FROM DONNGHIPHEP WHERE MaDon = @MaDon AND TrangThaiDuyet = N'Chờ duyệt')
-        THROW 50012, N'Đơn này đã được xử lý trước đó.', 1;
-
-    UPDATE DONNGHIPHEP SET TrangThaiDuyet = @KetQua WHERE MaDon = @MaDon;
-
-    SELECT d.MaDon, nv.HoTen, d.NgayNghi, d.LyDo, d.TrangThaiDuyet
-    FROM DONNGHIPHEP d JOIN NHANVIEN nv ON nv.MaNV = d.MaNV
-    WHERE d.MaDon = @MaDon;
-END;
+        THROW 50001, N'Không tìm thấy đơn nghỉ phép.', 1;
+    IF EXISTS (SELECT 1 FROM DONNGHIPHEP WHERE MaDon = @MaDon AND TrangThaiDuyet <> N'Chờ duyệt')
+        THROW 50002, N'Đơn này đã được xử lý.', 1;
+    UPDATE DONNGHIPHEP
+    SET TrangThaiDuyet = CASE WHEN @DongY = 1 THEN N'Đã duyệt' ELSE N'Từ chối' END
+    WHERE MaDon = @MaDon;
+END
 GO
 
--- Thủ tục 2: quản lý xác nhận bản ghi chấm công (cần đủ giờ vào và giờ ra)
-CREATE PROCEDURE dbo.sp_XacNhanChamCong
-    @MaChamCong INT
+-- THỦ TỤC 2: lập bảng lương một nhân viên theo kỳ (yyyy-MM)
+-- Đủ công = 1 công; Đi muộn, Về sớm = 0.5 công; Vắng = 0
+CREATE PROCEDURE sp_LapBangLuong @MaNV INT, @KyLuong CHAR(7),
+                                 @PhuCap DECIMAL(12,0) = 0,
+                                 @Thuong DECIMAL(12,0) = 0,
+                                 @KhauTru DECIMAL(12,0) = 0
 AS
 BEGIN
-    SET NOCOUNT ON;
-    IF NOT EXISTS (SELECT 1 FROM CHAMCONG
-                   WHERE MaChamCong = @MaChamCong
-                     AND TinhTrangCong = N'Chờ xác nhận'
-                     AND GioVao IS NOT NULL AND GioRa IS NOT NULL)
-        THROW 50040, N'Không có bản ghi chờ xác nhận hợp lệ (cần đủ giờ vào và giờ ra).', 1;
+    DECLARE @SoCong DECIMAL(5,1);
+    SELECT @SoCong = ISNULL(SUM(CASE cc.TinhTrangCong
+                                  WHEN N'Đủ công' THEN 1.0
+                                  WHEN N'Đi muộn' THEN 0.5
+                                  WHEN N'Về sớm'  THEN 0.5
+                                  ELSE 0 END), 0)
+    FROM LICHLAMVIEC ll
+    JOIN CHAMCONG cc ON cc.MaLich = ll.MaLich
+    WHERE ll.MaNV = @MaNV AND CONVERT(CHAR(7), ll.NgayLam, 120) = @KyLuong;
 
-    UPDATE CHAMCONG SET TinhTrangCong = N'Đã xác nhận' WHERE MaChamCong = @MaChamCong;
-END;
+    DECLARE @Tong DECIMAL(14,0) = dbo.fn_TinhTongLuong(@SoCong, @PhuCap, @Thuong, @KhauTru);
+
+    IF EXISTS (SELECT 1 FROM BANGLUONG WHERE MaNV = @MaNV AND KyLuong = @KyLuong)
+        UPDATE BANGLUONG
+        SET SoCong = @SoCong, PhuCap = @PhuCap, Thuong = @Thuong,
+            KhauTru = @KhauTru, TongLuong = @Tong
+        WHERE MaNV = @MaNV AND KyLuong = @KyLuong;
+    ELSE
+        INSERT INTO BANGLUONG (KyLuong, SoCong, PhuCap, Thuong, KhauTru, TongLuong, MaNV)
+        VALUES (@KyLuong, @SoCong, @PhuCap, @Thuong, @KhauTru, @Tong, @MaNV);
+END
 GO
 
--- Thủ tục 3: tổng hợp bảng lương theo kỳ
--- Tổng lương = Số công * Lương 1 công + Phụ cấp + Thưởng - Khấu trừ
-CREATE PROCEDURE dbo.sp_TinhLuong
-    @KyLuong CHAR(7),                              -- ví dụ '2026-12'
-    @LuongMotCong DECIMAL(12,0) = 200000           -- mức giả định, nhà hàng cần xác nhận
-AS
-BEGIN
-    SET NOCOUNT ON;
-    IF @KyLuong NOT LIKE '[2-9][0-9][0-9][0-9]-[0-1][0-9]'
-        THROW 50030, N'Kỳ lương phải có dạng yyyy-MM, ví dụ 2026-12.', 1;
-
-    -- Thêm bảng lương cho nhân viên đang làm, có công trong kỳ, chưa có dòng lương
-    INSERT INTO BANGLUONG (KyLuong, SoCong, MaNV)
-    SELECT @KyLuong, dbo.fn_TongCong(nv.MaNV, @KyLuong), nv.MaNV
-    FROM NHANVIEN nv
-    WHERE nv.TrangThai = N'Đang làm'
-      AND dbo.fn_TongCong(nv.MaNV, @KyLuong) > 0
-      AND NOT EXISTS (SELECT 1 FROM BANGLUONG bl
-                      WHERE bl.MaNV = nv.MaNV AND bl.KyLuong = @KyLuong);
-
-    -- Cập nhật số công và tổng lương của kỳ
-    UPDATE BANGLUONG
-    SET SoCong    = dbo.fn_TongCong(MaNV, @KyLuong),
-        TongLuong = ROUND(dbo.fn_TongCong(MaNV, @KyLuong) * @LuongMotCong, 0)
-                    + PhuCap + Thuong - KhauTru
-    WHERE KyLuong = @KyLuong;
-
-    SELECT bl.MaBangLuong, nv.HoTen, bl.KyLuong, bl.SoCong,
-           bl.PhuCap, bl.Thuong, bl.KhauTru, bl.TongLuong
-    FROM BANGLUONG bl JOIN NHANVIEN nv ON nv.MaNV = bl.MaNV
-    WHERE bl.KyLuong = @KyLuong
-    ORDER BY nv.HoTen;
-END;
-GO
-
-/* ---------- TRIGGER ---------- */
--- Trigger 1: sửa công ("Đã điều chỉnh") bắt buộc phải ghi lý do
-CREATE TRIGGER dbo.trg_ChamCong_LyDoSua
-ON CHAMCONG
+-- TRIGGER 1: giờ ra phải sau giờ vào
+CREATE TRIGGER trg_ChamCong_KiemTraGio ON CHAMCONG
 AFTER INSERT, UPDATE
 AS
 BEGIN
-    SET NOCOUNT ON;
     IF EXISTS (SELECT 1 FROM inserted
-               WHERE TinhTrangCong = N'Đã điều chỉnh'
-                 AND (LyDoSua IS NULL OR LTRIM(RTRIM(LyDoSua)) = N''))
+               WHERE GioVao IS NOT NULL AND GioRa IS NOT NULL AND GioRa <= GioVao)
     BEGIN
-        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
-        THROW 50002, N'Sửa dữ liệu chấm công phải ghi rõ lý do.', 1;
+        ROLLBACK TRANSACTION;
+        THROW 50003, N'Giờ ra phải sau giờ vào.', 1;
     END
-END;
+END
 GO
 
--- Trigger 2: không xóa nhân viên, chỉ chuyển trạng thái "Nghỉ việc" để lưu lịch sử
-CREATE TRIGGER dbo.trg_NhanVien_KhongXoa
-ON NHANVIEN
+-- TRIGGER 2: chỉ xếp lịch cho nhân viên đang làm
+CREATE TRIGGER trg_Lich_NhanVienDangLam ON LICHLAMVIEC
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM inserted i JOIN NHANVIEN nv ON nv.MaNV = i.MaNV
+               WHERE nv.TrangThai = N'Nghỉ việc')
+    BEGIN
+        ROLLBACK TRANSACTION;
+        THROW 50004, N'Không thể xếp lịch cho nhân viên đã nghỉ việc.', 1;
+    END
+END
+GO
+
+-- TRIGGER 3: xóa nhân viên thì chỉ đổi trạng thái sang Nghỉ việc (giữ dữ liệu lịch sử)
+CREATE TRIGGER trg_NhanVien_KhongXoa ON NHANVIEN
 INSTEAD OF DELETE
 AS
 BEGIN
-    SET NOCOUNT ON;
     UPDATE NHANVIEN SET TrangThai = N'Nghỉ việc'
     WHERE MaNV IN (SELECT MaNV FROM deleted);
-END;
+END
 GO
 
-/* ---------- CHẠY THỬ (bôi đen từng dòng rồi bấm F5) ----------
-SELECT * FROM v_LichLamViec ORDER BY NgayLam, MaNV;
+-- Chạy thử
 SELECT * FROM v_NhanVienDayDu;
-SELECT dbo.fn_TongCong(6, '2026-12') AS TongCong_NV6;
-EXEC sp_DuyetDon @MaDon = 1, @KetQua = N'Đã duyệt';
-EXEC sp_DuyetDon @MaDon = 1, @KetQua = N'Đã duyệt';   -- lần 2 phải báo lỗi "đã xử lý"
-EXEC sp_XacNhanChamCong @MaChamCong = 7;               -- báo lỗi vì chưa có giờ ra
-EXEC sp_TinhLuong @KyLuong = '2026-12';
-UPDATE CHAMCONG SET TinhTrangCong = N'Đã điều chỉnh', LyDoSua = NULL WHERE MaChamCong = 7;  -- trigger chặn
-DELETE FROM NHANVIEN WHERE MaNV = 11;                  -- không xóa, chỉ đổi trạng thái
-SELECT MaNV, HoTen, TrangThai FROM NHANVIEN WHERE MaNV = 11;
------------------------------------------------------------ */
+SELECT * FROM v_LichLamViec;
+SELECT dbo.fn_TinhTongLuong(26, 500000, 300000, 0) AS TongLuongThu;
+EXEC sp_DuyetDon @MaDon = 1, @DongY = 1;
+EXEC sp_LapBangLuong @MaNV = 3, @KyLuong = '2026-12', @PhuCap = 500000;
+SELECT * FROM BANGLUONG;
+GO
